@@ -2,9 +2,9 @@
 
 <!-- LIVE_PREVIEW_STATUS:START -->
 > ### 🟢 CANLI PROXY TÜNELİ AKTİF
-> * 🔗 **Doğrudan Cloudflare Adresi:** [https://lands-axis-jose-society.trycloudflare.com](https://lands-axis-jose-society.trycloudflare.com)
+> * 🔗 **Doğrudan Cloudflare Adresi:** [https://bryan-appreciation-controversy-partition.trycloudflare.com](https://bryan-appreciation-controversy-partition.trycloudflare.com)
 > * 🌐 **Sabit GitHub Pages Sayfası:** [https://iouwdihyuwdaihgawdyugawduyawgygwdywydwa.github.io/github-proxy/](https://iouwdihyuwdaihgawdyugawduyawgygwdywydwa.github.io/github-proxy/)
-> * ⏱️ **Kalan Süre:** ~5 saat 45 dakika (Bitiş: 30.11.2026 09:07 TSİ)
+> * ⏱️ **Kalan Süre:** ~5 saat 44 dakika (Bitiş: 1.12.2026 01:27 TSİ)
 > * ⚡ **Yenileme:** Oturum otomatik olarak yenilenir veya Actions üzerinden dilediğiniz an sıfırlanabilir.
 <!-- LIVE_PREVIEW_STATUS:END -->
 
