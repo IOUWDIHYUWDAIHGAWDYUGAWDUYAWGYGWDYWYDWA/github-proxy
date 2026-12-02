@@ -49,12 +49,21 @@ jobs:
           fi
           export PREVIEW_DURATION_MS="$DURATION_MS"
           echo "PREVIEW_DURATION_MS: $PREVIEW_DURATION_MS"
-          node scripts/preview-runner.mjs > /tmp/proxy-preview.log 2>&1 &
-          echo $! > /tmp/proxy-preview.pid
-          for attempt in $(seq 1 120); do
-            if test -f /tmp/github-proxy-preview/info.json; then exit 0; fi
-            if ! kill -0 "$(cat /tmp/proxy-preview.pid)" 2>/dev/null; then cat /tmp/proxy-preview.log; exit 1; fi
-            sleep 2
+          for retry in 1 2 3; do
+            rm -f /tmp/github-proxy-preview/info.json
+            node scripts/preview-runner.mjs > /tmp/proxy-preview.log 2>&1 &
+            echo $! > /tmp/proxy-preview.pid
+            for attempt in $(seq 1 45); do
+              if test -f /tmp/github-proxy-preview/info.json; then exit 0; fi
+              if ! kill -0 "$(cat /tmp/proxy-preview.pid)" 2>/dev/null; then
+                echo "Attempt $retry failed:"
+                cat /tmp/proxy-preview.log
+                break
+              fi
+              sleep 2
+            done
+            kill "$(cat /tmp/proxy-preview.pid)" 2>/dev/null || true
+            sleep 3
           done
           cat /tmp/proxy-preview.log
           exit 1
