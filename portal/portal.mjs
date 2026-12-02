@@ -103,7 +103,7 @@ async function checkTailscale() {
     const res = await fetch(`${TAILSCALE_URL}/healthz?t=${Date.now()}`, { cache: 'no-store', signal: controller.signal });
     if (!res.ok) return null;
     const data = await res.json();
-    if (data?.status === 'ok') {
+    if (data?.status === 'ok' && data?.mode === 'tailscale') {
       return {
         active: true,
         url: TAILSCALE_URL,
