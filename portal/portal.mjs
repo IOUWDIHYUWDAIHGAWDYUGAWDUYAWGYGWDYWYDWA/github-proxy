@@ -1,5 +1,5 @@
 const byId = id => document.getElementById(id);
-let session;
+let session, tsSessionCache = null, ghSessionCache = null, preferredMode = 'auto';
 const TAILSCALE_URL = 'https://vynex.tailda5ac2.ts.net:10000';
 const workflowUrl = 'https://github.com/IOUWDIHYUWDAIHGAWDYUGAWDUYAWGYGWDYWYDWA/github-proxy/actions/workflows/preview.yml';
 
@@ -22,6 +22,19 @@ byId('btn-fullscreen').addEventListener('click', async () => {
   } catch (err) {
     console.error('Tam ekran hatası:', err);
   }
+});
+
+// Mod değiştirme butonları (Ev PC Tailscale <-> GitHub Bulut)
+byId('btn-mode-tailscale')?.addEventListener('click', () => {
+  preferredMode = 'tailscale';
+  if (tsSessionCache) { session = tsSessionCache; render(); }
+  else { refresh(); }
+});
+
+byId('btn-mode-cloud')?.addEventListener('click', () => {
+  preferredMode = 'cloud';
+  if (ghSessionCache) { session = ghSessionCache; render(); }
+  else { refresh(); }
 });
 
 // İframe yenileme
@@ -111,10 +124,15 @@ async function refresh() {
       fetch(`status.json?t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
     ]);
 
-    if (tsSession.status === 'fulfilled' && tsSession.value) {
-      session = tsSession.value;
-    } else if (ghRes.status === 'fulfilled' && ghRes.value) {
-      session = ghRes.value;
+    tsSessionCache = tsSession.status === 'fulfilled' ? tsSession.value : null;
+    ghSessionCache = ghRes.status === 'fulfilled' ? ghRes.value : null;
+
+    if (preferredMode === 'cloud' && ghSessionCache) {
+      session = ghSessionCache;
+    } else if (tsSessionCache) {
+      session = tsSessionCache;
+    } else if (ghSessionCache) {
+      session = ghSessionCache;
     } else {
       session = null;
     }
