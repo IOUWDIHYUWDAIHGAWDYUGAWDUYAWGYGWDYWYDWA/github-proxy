@@ -104,7 +104,7 @@ jobs:
           node --input-type=module -e "import {readFile} from 'node:fs/promises';const info=JSON.parse(await readFile('/tmp/github-proxy-preview/info.json','utf8'));await new Promise(r=>setTimeout(r,Math.max(0,Date.parse(info.expiresAt)-Date.now())));"
           kill "$HOURLY_PID" 2>/dev/null || true
       - name: Trigger next run automatically
-        if: success()
+        if: (success() || failure()) && !cancelled()
         env:
           GH_TOKEN: ${{ secrets.WORKFLOW_TRIGGER_TOKEN }}
         run: |
