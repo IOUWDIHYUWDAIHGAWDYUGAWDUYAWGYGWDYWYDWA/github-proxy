@@ -33,7 +33,7 @@ function requirePcAuth(req, res, next) {
 }
 
 app.post('/pc/status', requirePcAuth, (req, res) => {
-  exec('powershell -NoProfile -Command "(Get-Service -Name SunshineService -ErrorAction SilentlyContinue).Status"', (err, stdout) => {
+  exec('powershell -NoProfile -Command "if ((Get-Service -Name SunshineService -ErrorAction SilentlyContinue).Status -eq \'Running\' -or (Get-Process -Name sunshine -ErrorAction SilentlyContinue)) { \'Running\' } else { \'Stopped\' }"', (err, stdout) => {
     const sunshineStatus = (stdout || '').trim() || 'Unknown';
     res.json({
       ok: true,
@@ -47,9 +47,12 @@ app.post('/pc/status', requirePcAuth, (req, res) => {
 });
 
 app.post('/pc/start-sunshine', requirePcAuth, (req, res) => {
-  exec('powershell -NoProfile -Command "Start-Service -Name SunshineService -ErrorAction SilentlyContinue"', err => {
-    if (err) return res.status(500).json({ error: 'Sunshine başlatılamadı: ' + err.message });
-    res.json({ ok: true, message: 'Sunshine servisi başlatıldı.' });
+  exec('powershell -NoProfile -Command "Start-Service -Name SunshineService -ErrorAction Stop"', err => {
+    if (!err) return res.json({ ok: true, message: 'Sunshine servisi başlatıldı.' });
+    exec('powershell -NoProfile -Command "Start-Process -FilePath \'C:\\Program Files\\Sunshine\\sunshine.exe\' -WindowStyle Hidden"', err2 => {
+      if (err2) return res.status(500).json({ error: 'Sunshine başlatılamadı: ' + err2.message });
+      res.json({ ok: true, message: 'Sunshine uygulaması başlatıldı.' });
+    });
   });
 });
 
