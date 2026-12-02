@@ -75,6 +75,8 @@ function setAuthenticated(authenticated) {
   el('logout').hidden = !authenticated;
   const mcPanel = el('minecraft-panel');
   if (mcPanel) mcPanel.hidden = !authenticated;
+  const pcPanel = el('pc-panel');
+  if (pcPanel) pcPanel.hidden = !authenticated;
 
   el('status').textContent = authenticated ? 'Oturum açık' : 'Giriş bekleniyor';
   el('status').classList.toggle('ready', authenticated);
@@ -213,6 +215,57 @@ el('mc-copy-proxy')?.addEventListener('click', async () => {
     const btn = el('mc-copy-proxy');
     btn.textContent = 'Kopyalandı ✓';
     setTimeout(() => { btn.textContent = 'Kopyala'; }, 2000);
+  } catch {}
+});
+
+// Ev Bilgisayarı (Sunshine & Uzaktan Kapatma) Kontrolü
+let pcUnlockedPass = '';
+el('pc-unlock-form')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  setError('pc-error', '');
+  const pass = el('pc-password')?.value || '';
+  try {
+    const res = await api('pc/status', { password: pass });
+    pcUnlockedPass = pass;
+    el('pc-unlock-form').hidden = true;
+    el('pc-controls-area').hidden = false;
+    el('pc-sunshine-status').textContent = res.sunshineStatus || 'Bilinmiyor';
+    el('pc-ts-ip').textContent = res.tailscaleIp || '100.66.11.80';
+  } catch (error) {
+    setError('pc-error', error);
+  }
+});
+
+el('pc-start-sunshine')?.addEventListener('click', async () => {
+  if (!pcUnlockedPass) return;
+  el('pc-action-msg').textContent = 'Sunshine başlatılıyor...';
+  try {
+    const res = await api('pc/start-sunshine', { password: pcUnlockedPass });
+    el('pc-action-msg').textContent = res.message || 'Sunshine başlatıldı.';
+    el('pc-sunshine-status').textContent = 'Running';
+  } catch (error) {
+    el('pc-action-msg').textContent = error.message;
+  }
+});
+
+el('pc-shutdown-btn')?.addEventListener('click', async () => {
+  if (!pcUnlockedPass) return;
+  if (!confirm('Ev bilgisayarını gerçekten kapatmak istiyor musun?')) return;
+  el('pc-action-msg').textContent = 'Kapatma komutu gönderiliyor...';
+  try {
+    const res = await api('pc/shutdown', { password: pcUnlockedPass });
+    el('pc-action-msg').textContent = res.message || 'Bilgisayar kapatılıyor...';
+  } catch (error) {
+    el('pc-action-msg').textContent = error.message;
+  }
+});
+
+el('pc-copy-ip')?.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(el('pc-ts-ip')?.textContent || '100.66.11.80');
+    const btn = el('pc-copy-ip');
+    btn.textContent = 'Kopyalandı ✓';
+    setTimeout(() => { btn.textContent = 'IP Kopyala'; }, 2000);
   } catch {}
 });
 

@@ -108,6 +108,47 @@
       </div>
     </section>
 
+    <!-- EV BİLGİSAYARIM (SUNSHİNE + UZAKTAN KAPATMA) -->
+    <section class="mc-panel" id="pc-panel" hidden aria-label="Ev Bilgisayarım (Sunshine ve Kapatma)">
+      <div class="mc-header">
+        <div>
+          <span class="small-label">UZAK MASAÜSTÜ & GÜÇ KONTROLÜ</span>
+          <h2>🖥️ Ev Bilgisayarım <span class="mc-badge">Sunshine / Tailscale</span></h2>
+          <p class="mc-desc">Bilgisayarına Sunshine/Moonlight ile bağlanmak veya bilgisayarı uzaktan kapatmak için özel kontrol şifreni gir.</p>
+        </div>
+      </div>
+
+      <form id="pc-unlock-form" class="mc-controls">
+        <label>
+          <span>Bilgisayar Kontrol Şifresi</span>
+          <input id="pc-password" type="password" placeholder="Özel PC şifreni gir..." autocomplete="off" required>
+        </label>
+        <div class="mc-buttons">
+          <button type="submit" class="mc-launch-btn">🔓 Menüyü Aç</button>
+        </div>
+        <p id="pc-error" class="error" role="alert"></p>
+      </form>
+
+      <div id="pc-controls-area" hidden style="margin-top: 16px;">
+        <div class="mc-bridge-box" style="margin-bottom: 14px; justify-content: space-between;">
+          <div>
+            <span class="mc-bridge-label">Sunshine Durumu:</span>
+            <strong id="pc-sunshine-status" style="color: #89d7b3;">Kontrol ediliyor...</strong>
+            <span style="margin: 0 8px; color: #3c4d65;">|</span>
+            <span class="mc-bridge-label">Moonlight IP:</span>
+            <code id="pc-ts-ip">100.66.11.80</code>
+          </div>
+          <button type="button" id="pc-copy-ip" class="mc-btn-sm">IP Kopyala</button>
+        </div>
+        <div class="mc-buttons">
+          <button type="button" id="pc-start-sunshine" class="mc-alt-btn">▶ Sunshine Başlat</button>
+          <a id="pc-sunshine-ui" href="https://100.66.11.80:47990" target="_blank" rel="noopener noreferrer" class="mc-alt-btn" style="text-decoration:none; display:inline-flex; align-items:center;">🖥️ Sunshine Panel (PIN) ↗</a>
+          <button type="button" id="pc-shutdown-btn" class="mc-close-btn">🔴 Bilgisayarı Kapat</button>
+        </div>
+        <p id="pc-action-msg" style="margin-top: 10px; font-size: 12px; color: #9bc5ff;"></p>
+      </div>
+    </section>
+
     <section class="notes"><div><span>01</span><h3>Adresini yaz</h3><p>Bir URL aç veya arama yap.</p></div><div><span>02</span><h3>Buradan gezin</h3><p>Bağlantılar ve formlar proxy üzerinden geçer.</p></div><div><span>03</span><h3>Dosyalarını kullan</h3><p>Sitenin yükleme ve indirme alanlarını kullan.</p></div></section>
     <p class="compatibility">Bazı sitelerin oturum açma, CAPTCHA, video ve dosya işlemleri uyumsuz olabilir. Minecraft istemcisi sunuculara GitHub Actions üzerindeki TCP köprüsüyle bağlanır.</p>
   </main>

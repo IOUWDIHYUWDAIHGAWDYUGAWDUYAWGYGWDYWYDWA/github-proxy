@@ -128,6 +128,30 @@ export function createProxyServer({ password = process.env.PROXY_PASSWORD || '@h
     next();
   });
   app.use('/api', express.json({ limit: '4kb' }));
+
+  // Ev Bilgisayarı (Tailscale PC Agent) köprüsü — Sunshine & Uzaktan Kapatma
+  const PC_AGENT_URL = process.env.PC_AGENT_URL || 'https://vynex.tailda5ac2.ts.net:10000';
+  app.post('/api/pc/:action', async (req, res) => {
+    if (!sessionFor(req)) return res.status(401).json({ error: 'Önce proxy oturumuna giriş yapmalısın.' });
+    const action = req.params.action;
+    if (!['status', 'start-sunshine', 'shutdown'].includes(action)) {
+      return res.status(400).json({ error: 'Geçersiz işlem.' });
+    }
+    try {
+      const upstream = await fetch(`${PC_AGENT_URL}/pc/${action}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-PC-Password': String(req.body?.password || '')
+        },
+        body: JSON.stringify({ password: req.body?.password || '' })
+      });
+      const data = await upstream.json().catch(() => ({ error: 'PC yanıtı okunamadı.' }));
+      res.status(upstream.status).json(data);
+    } catch (err) {
+      res.status(502).json({ error: `Ev bilgisayarına ulaşılamadı (kapalı veya Tailscale bağlı değil): ${err.message}` });
+    }
+  });
   app.get('/api/session', (req, res) => res.json({ authenticated: Boolean(sessionFor(req)), expires: sessionFor(req)?.expires || null }));
   app.post('/api/login', (req, res) => {
     const ip = req.socket.remoteAddress;
