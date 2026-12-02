@@ -52,7 +52,11 @@ export function createProxyServer({ password = process.env.PROXY_PASSWORD || '@h
     }
     next();
   });
-  app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
+  app.get('/healthz', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.json({ status: 'ok', mode: publicOrigin?.includes('.ts.net') ? 'tailscale' : 'tunnel' });
+  });
 
   // Doğrudan API tünelleme köprüsü (/api/fetch)
   app.use('/api/fetch', express.raw({ type: '*/*', limit: '50mb' }));

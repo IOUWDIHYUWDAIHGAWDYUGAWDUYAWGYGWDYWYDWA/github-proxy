@@ -1,5 +1,6 @@
 const byId = id => document.getElementById(id);
 let session;
+const TAILSCALE_URL = 'https://vynex.tailda5ac2.ts.net:10000';
 const workflowUrl = 'https://github.com/IOUWDIHYUWDAIHGAWDYUGAWDUYAWGYGWDYWYDWA/github-proxy/actions/workflows/preview.yml';
 
 byId('workflow').href = workflowUrl;
@@ -34,7 +35,7 @@ function render() {
   let validUrl = false;
   try {
     const url = new URL(session?.url);
-    validUrl = url.protocol === 'https:' && url.hostname.endsWith('.trycloudflare.com') && !url.username && !url.password;
+    validUrl = url.protocol === 'https:' && (url.hostname.endsWith('.trycloudflare.com') || url.hostname.endsWith('.ts.net')) && !url.username && !url.password;
   } catch {}
 
   const remaining = Date.parse(session?.expiresAt) - Date.now();
@@ -82,11 +83,41 @@ function render() {
   }
 }
 
+async function checkTailscale() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const res = await fetch(`${TAILSCALE_URL}/healthz?t=${Date.now()}`, { cache: 'no-store', signal: controller.signal });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.status === 'ok') {
+      return {
+        active: true,
+        url: TAILSCALE_URL,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        mode: 'tailscale'
+      };
+    }
+  } catch {} finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
 async function refresh() {
   try {
-    const response = await fetch(`status.json?t=${Date.now()}`, { cache: 'no-store' });
-    if (!response.ok) throw new Error();
-    session = await response.json();
+    const [tsSession, ghRes] = await Promise.allSettled([
+      checkTailscale(),
+      fetch(`status.json?t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+    ]);
+
+    if (tsSession.status === 'fulfilled' && tsSession.value) {
+      session = tsSession.value;
+    } else if (ghRes.status === 'fulfilled' && ghRes.value) {
+      session = ghRes.value;
+    } else {
+      session = null;
+    }
     render();
   } catch {
     session = null;
