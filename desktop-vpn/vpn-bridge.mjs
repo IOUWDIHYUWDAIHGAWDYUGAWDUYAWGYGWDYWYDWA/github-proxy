@@ -120,26 +120,60 @@ class WispPool {
   }
 }
 
-function pipeStreamToSocket(stream, socket) {
+let totalBytesDown = 0;
+let totalBytesUp = 0;
+let activeStreams = 0;
+let totalConnections = 0;
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function renderStats(lastTarget = '') {
+  const time = new Date().toLocaleTimeString('tr-TR');
+  const suffix = lastTarget ? ` | Son: ${lastTarget}` : '';
+  process.stdout.write(`\r📊 [${time}] Aktif: ${activeStreams} | Toplam: ${totalConnections} | 📥 İndirilen: ${formatBytes(totalBytesDown)} | 📤 Gönderilen: ${formatBytes(totalBytesUp)}${suffix}        `);
+}
+
+function pipeStreamToSocket(stream, socket, targetLabel) {
+  activeStreams++;
+  renderStats(targetLabel);
+  let closed = false;
+  const finish = () => {
+    if (closed) return;
+    closed = true;
+    activeStreams = Math.max(0, activeStreams - 1);
+    renderStats();
+  };
+
   stream.onmessage = data => {
+    totalBytesDown += data.byteLength || data.length || 0;
     if (!socket.destroyed) {
       socket.write(Buffer.from(data));
     }
   };
   stream.onclose = () => {
+    finish();
     if (!socket.destroyed) socket.destroy();
   };
   socket.on('data', chunk => {
+    totalBytesUp += chunk.length;
     try {
       stream.send(new Uint8Array(chunk));
     } catch {
+      finish();
       if (!socket.destroyed) socket.destroy();
     }
   });
   socket.on('close', () => {
+    finish();
     try { stream.close(0x02); } catch {}
   });
   socket.on('error', () => {
+    finish();
     try { stream.close(0x02); } catch {}
   });
 }
@@ -194,17 +228,20 @@ async function start() {
     const port = Number(portStr) || 443;
 
     try {
+      totalConnections++;
       const stream = await pool.openTcpStream(host, port);
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head && head.length > 0) {
+        totalBytesUp += head.length;
         stream.send(new Uint8Array(head));
       }
-      pipeStreamToSocket(stream, clientSocket);
+      pipeStreamToSocket(stream, clientSocket, `${host}:${port}`);
     } catch (err) {
       clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
     }
   });
 
+  let statsTimer = null;
   server.listen(LOCAL_PORT, '127.0.0.1', () => {
     setWindowsProxy(true);
     console.log(`✅ Sistem Proxy Aktif    : 127.0.0.1:${LOCAL_PORT}`);
@@ -213,9 +250,12 @@ async function start() {
     console.log('   GitHub ağı üzerinden çalışıyor (Orijinal SSL, sıfır engel!).');
     console.log('⏹️  Kapatmak ve normale dönmek için bu pencereyi kapatın (Ctrl+C).');
     console.log('==================================================================');
+    statsTimer = setInterval(() => renderStats(), 1000);
+    statsTimer.unref();
   });
 
   const shutdown = () => {
+    if (statsTimer) clearInterval(statsTimer);
     console.log('\n🛑 Sistem proxy kapatılıyor ve normal internete dönülüyor...');
     setWindowsProxy(false);
     server.close(() => process.exit(0));
