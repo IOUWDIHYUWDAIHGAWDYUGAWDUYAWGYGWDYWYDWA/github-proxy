@@ -407,8 +407,8 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
     tunProc = spawn(
       TUN2SOCKS_EXE,
       [
-        '-device', `tun://${ifaceName}`,
-        '-proxy', `socks5://127.0.0.1:${socksPort}`,
+        '--device', `tun://${ifaceName}`,
+        '--proxy', `socks5://127.0.0.1:${socksPort}`,
         '--tcp-auto-tuning',
         '--udp-timeout', '60s',
         '--loglevel', 'info'
