@@ -506,7 +506,7 @@ async function promptForValidUrl(promptMsg, defaultValue = null) {
 }
 
 async function resolveAndAuthenticate() {
-  const cliArg = process.argv[2] || process.env.TUNNEL_URL;
+  const cliArg = process.argv.slice(2).find(arg => arg && !arg.startsWith('-')) || process.env.TUNNEL_URL;
   const cached = await readCachedTunnel();
   let lockedTarget = false;
   let tunnelUrl = null;
@@ -1567,8 +1567,9 @@ async function start() {
   server.listen(LOCAL_PORT, '127.0.0.1', async () => {
     if (TUN_MODE) {
       try {
+        logInfo('⏳ Tam Oyun VPN (Wintun) bağdaştırıcısı hazırlanıyor...');
         const extraIps = pool.channels.map(ch => ch.conn?.ws?._socket?.remoteAddress).filter(Boolean);
-        tunManager = await startTunManager({ tunnelUrl, socksPort: SOCKS_PORT, extraBypassIps: extraIps });
+        tunManager = await startTunManager({ tunnelUrl: pool.baseUrl, socksPort: SOCKS_PORT, extraBypassIps: extraIps });
         logInfo(`🌐 Tam Oyun VPN (TUN)   : ${tunManager.ifaceName} (TCP + UDP aktif!)`);
       } catch (err) {
         logError('❌ Tam TUN Modu başlatılamadı:', err.message);

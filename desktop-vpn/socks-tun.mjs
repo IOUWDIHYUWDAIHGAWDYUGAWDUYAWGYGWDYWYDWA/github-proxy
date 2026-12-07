@@ -384,8 +384,9 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
   };
 
   try {
-    // Cloudflare tünel IP'lerini ve yerel/Tailscale bloklarını fiziksel ağ geçidine sabitle (döngü önleme)
+    // Cloudflare tünel IP'lerini fiziksel ağ geçidine sabitle (döngü önleme)
     for (const ip of bypassIps) {
+      try { execSync(`route delete ${ip} mask 255.255.255.255`, { stdio: 'ignore' }); } catch {}
       execSync(`route add ${ip} mask 255.255.255.255 ${gateway} metric 5`, { stdio: 'ignore' });
       addedRoutes.push(`route delete ${ip} mask 255.255.255.255`);
     }
@@ -411,9 +412,9 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
       stderrBuf += chunk.toString();
     });
 
-    // GitHubVPN Wintun arayüzünün oluşmasını bekle (en fazla 10 sn)
+    // GitHubVPN Wintun arayüzünün oluşmasını bekle (en fazla 12 sn)
     let ifIndex = null;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 48; i++) {
       if (tunProc.exitCode !== null) {
         throw new Error(`tun2socks başlatılamadı (${tunProc.exitCode}): ${stderrBuf.trim()}`);
       }
@@ -426,8 +427,11 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
       throw new Error('GitHubVPN sanal ağ bağdaştırıcısı oluşturulamadı.');
     }
 
+    await new Promise(r => setTimeout(r, 300));
     execSync(`netsh interface ipv4 set address name="${ifaceName}" static 198.18.0.1 255.255.255.0`, { stdio: 'ignore' });
     execSync(`netsh interface ipv4 set dnsservers name="${ifaceName}" static 1.1.1.1 validate=no`, { stdio: 'ignore' });
+    try { execSync('route delete 0.0.0.0 mask 128.0.0.0 198.18.0.2', { stdio: 'ignore' }); } catch {}
+    try { execSync('route delete 128.0.0.0 mask 128.0.0.0 198.18.0.2', { stdio: 'ignore' }); } catch {}
     execSync(`route add 0.0.0.0 mask 128.0.0.0 198.18.0.2 metric 5 if ${ifIndex}`, { stdio: 'ignore' });
     addedRoutes.push('route delete 0.0.0.0 mask 128.0.0.0 198.18.0.2');
     execSync(`route add 128.0.0.0 mask 128.0.0.0 198.18.0.2 metric 5 if ${ifIndex}`, { stdio: 'ignore' });
