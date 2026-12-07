@@ -361,13 +361,17 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
     throw new Error('Tam Oyun/Roblox VPN modu için Yönetici (Administrator) izni gereklidir.');
   }
 
+  console.log('   [1/4] Ağ geçidi ve tünel IP kontrol ediliyor...');
   const ifaceName = 'GitHubVPN';
   const gateway = getDefaultGatewayWindows();
   const tunnelHost = new URL(tunnelUrl).hostname;
 
   const bypassIps = new Set(extraBypassIps.filter(ip => net.isIPv4(ip)));
   try {
-    const resolved = await dns.resolve4(tunnelHost);
+    const resolved = await Promise.race([
+      dns.resolve4(tunnelHost),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('DNS timeout')), 3000))
+    ]);
     for (const ip of resolved) bypassIps.add(ip);
   } catch {}
   if (net.isIPv4(tunnelHost)) bypassIps.add(tunnelHost);
@@ -391,6 +395,7 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
   try {
     try { execSync('taskkill /IM tun2socks-windows-amd64.exe /F', { stdio: 'ignore' }); } catch {}
 
+    console.log(`   [2/4] Tünel bypass rotaları ekleniyor (${[...bypassIps].join(', ') || 'yok'} -> ${gateway})...`);
     // Cloudflare tünel IP'lerini fiziksel ağ geçidine sabitle (döngü önleme)
     for (const ip of bypassIps) {
       try { execSync(`route delete ${ip} mask 255.255.255.255`, { stdio: 'ignore' }); } catch {}
@@ -398,6 +403,7 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
       addedRoutes.push(`route delete ${ip} mask 255.255.255.255`);
     }
 
+    console.log('   [3/4] Wintun + tun2socks başlatılıyor...');
     tunProc = spawn(
       TUN2SOCKS_EXE,
       [
@@ -405,19 +411,18 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
         '-proxy', `socks5://127.0.0.1:${socksPort}`,
         '--tcp-auto-tuning',
         '--udp-timeout', '60s',
-        '--loglevel', 'warn'
+        '--loglevel', 'info'
       ],
       {
         cwd: TUN_DIR,
-        stdio: ['ignore', 'ignore', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       }
     );
 
     let stderrBuf = '';
-    tunProc.stderr?.on('data', chunk => {
-      stderrBuf += chunk.toString();
-    });
+    tunProc.stdout?.on('data', chunk => { stderrBuf += chunk.toString(); });
+    tunProc.stderr?.on('data', chunk => { stderrBuf += chunk.toString(); });
 
     // GitHubVPN Wintun arayüzünün oluşmasını bekle (netsh ~15ms, en fazla 10 sn)
     let ifIndex = null;
@@ -431,9 +436,10 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
     }
 
     if (!ifIndex) {
-      throw new Error(`GitHubVPN sanal ağ bağdaştırıcısı oluşturulamadı. ${stderrBuf.trim()}`);
+      throw new Error(`GitHubVPN sanal ağ bağdaştırıcısı oluşturulamadı. Çıktı: ${stderrBuf.trim()}`);
     }
 
+    console.log(`   [4/4] GitHubVPN (Idx=${ifIndex}) IP ve DNS atanıyor...`);
     await new Promise(r => setTimeout(r, 200));
     execSync(`netsh interface ipv4 set address name="${ifaceName}" static 198.18.0.1 255.255.255.0`, { stdio: 'ignore' });
     execSync(`netsh interface ipv4 set dnsservers name="${ifaceName}" static 1.1.1.1 validate=no`, { stdio: 'ignore' });
