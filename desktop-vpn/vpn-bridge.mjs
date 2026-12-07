@@ -211,6 +211,16 @@ function readWindowsProxyState() {
   };
 }
 
+function notifyWindowsProxyChanged() {
+  if (!IS_WINDOWS) return;
+  try {
+    const ps = 'Add-Type -TypeDefinition \'using System.Runtime.InteropServices; public class WinInet { [DllImport("wininet.dll")] public static extern bool InternetSetOption(int h, int o, int b, int l); }\'; [WinInet]::InternetSetOption(0, 39, 0, 0) | Out-Null; [WinInet]::InternetSetOption(0, 37, 0, 0) | Out-Null';
+    execSync(`powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "${ps}"`, { stdio: 'ignore', timeout: 3000 });
+  } catch {
+    // Sessizce yoksay
+  }
+}
+
 function restoreWindowsProxySync() {
   if (!IS_WINDOWS || !AUTO_SYS_PROXY || !proxyModified || proxyRestored) return;
   proxyRestored = true;
@@ -225,6 +235,7 @@ function restoreWindowsProxySync() {
     } else {
       execSync(`reg add "${REG_PATH}" /v ProxyEnable /t REG_DWORD /d 0 /f`, { stdio: 'ignore' });
     }
+    notifyWindowsProxyChanged();
   } catch (err) {
     logError('Sistem proxy ayarı geri yüklenemedi:', err.message);
   }
@@ -243,6 +254,7 @@ function setWindowsProxy(enable) {
     execSync(`reg add "${REG_PATH}" /v ProxyServer /t REG_SZ /d 127.0.0.1:${LOCAL_PORT} /f`, { stdio: 'ignore' });
     execSync(`reg add "${REG_PATH}" /v ProxyOverride /t REG_SZ /d "localhost;127.*;10.*;192.168.*;*.local;<local>" /f`, { stdio: 'ignore' });
     execSync(`reg add "${REG_PATH}" /v ProxyEnable /t REG_DWORD /d 1 /f`, { stdio: 'ignore' });
+    notifyWindowsProxyChanged();
     proxyModified = true;
     proxyRestored = false;
   } catch (err) {
