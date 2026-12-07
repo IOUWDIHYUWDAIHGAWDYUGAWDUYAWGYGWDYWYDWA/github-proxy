@@ -323,23 +323,28 @@ export function createSocks5Server({ pool, pipeStreamToSocket, safeCloseStream, 
 }
 
 function getDefaultGatewayWindows() {
-  const out = execSync(
-    'powershell -NoProfile -Command "(Get-NetRoute -DestinationPrefix \'0.0.0.0/0\' | Sort-Object RouteMetric | Select-Object -First 1).NextHop"',
-    { encoding: 'utf8' }
-  ).trim();
-  if (!net.isIPv4(out)) {
-    throw new Error('Fiziksel ağ geçidi (default gateway) bulunamadı.');
+  const out = execSync('route print 0.0.0.0', { encoding: 'utf8' });
+  for (const line of out.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 4 && parts[0] === '0.0.0.0' && parts[1] === '0.0.0.0' && net.isIPv4(parts[2])) {
+      return parts[2];
+    }
   }
-  return out;
+  throw new Error('Fiziksel ağ geçidi (default gateway) bulunamadı.');
 }
 
 function getInterfaceIndexWindows(alias) {
-  const out = execSync(
-    `powershell -NoProfile -Command "(Get-NetAdapter -Name '${alias.replace(/'/g, "''")}' -ErrorAction SilentlyContinue).ifIndex"`,
-    { encoding: 'utf8' }
-  ).trim();
-  const idx = Number(out);
-  return Number.isInteger(idx) && idx > 0 ? idx : null;
+  try {
+    const out = execSync('netsh interface ipv4 show interfaces', { encoding: 'utf8' });
+    const target = alias.toLowerCase();
+    for (const line of out.split(/\r?\n/)) {
+      if (line.toLowerCase().includes(target)) {
+        const match = line.trim().match(/^(\d+)\s+/);
+        if (match) return Number(match[1]);
+      }
+    }
+  } catch {}
+  return null;
 }
 
 export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [] }) {
@@ -384,6 +389,8 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
   };
 
   try {
+    try { execSync('taskkill /IM tun2socks-windows-amd64.exe /F', { stdio: 'ignore' }); } catch {}
+
     // Cloudflare tünel IP'lerini fiziksel ağ geçidine sabitle (döngü önleme)
     for (const ip of bypassIps) {
       try { execSync(`route delete ${ip} mask 255.255.255.255`, { stdio: 'ignore' }); } catch {}
@@ -412,9 +419,9 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
       stderrBuf += chunk.toString();
     });
 
-    // GitHubVPN Wintun arayüzünün oluşmasını bekle (en fazla 12 sn)
+    // GitHubVPN Wintun arayüzünün oluşmasını bekle (netsh ~15ms, en fazla 10 sn)
     let ifIndex = null;
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < 40; i++) {
       if (tunProc.exitCode !== null) {
         throw new Error(`tun2socks başlatılamadı (${tunProc.exitCode}): ${stderrBuf.trim()}`);
       }
@@ -424,10 +431,10 @@ export async function startTunManager({ tunnelUrl, socksPort, extraBypassIps = [
     }
 
     if (!ifIndex) {
-      throw new Error('GitHubVPN sanal ağ bağdaştırıcısı oluşturulamadı.');
+      throw new Error(`GitHubVPN sanal ağ bağdaştırıcısı oluşturulamadı. ${stderrBuf.trim()}`);
     }
 
-    await new Promise(r => setTimeout(r, 300));
+    await new Promise(r => setTimeout(r, 200));
     execSync(`netsh interface ipv4 set address name="${ifaceName}" static 198.18.0.1 255.255.255.0`, { stdio: 'ignore' });
     execSync(`netsh interface ipv4 set dnsservers name="${ifaceName}" static 1.1.1.1 validate=no`, { stdio: 'ignore' });
     try { execSync('route delete 0.0.0.0 mask 128.0.0.0 198.18.0.2', { stdio: 'ignore' }); } catch {}
