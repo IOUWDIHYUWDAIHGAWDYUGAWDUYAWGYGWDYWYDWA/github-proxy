@@ -247,7 +247,7 @@ function restoreWindowsProxySync() {
   }
 }
 
-function setWindowsProxy(enable) {
+function setWindowsProxy(enable, port = LOCAL_PORT) {
   if (!IS_WINDOWS || !AUTO_SYS_PROXY) return;
   if (!enable) {
     restoreWindowsProxySync();
@@ -257,7 +257,7 @@ function setWindowsProxy(enable) {
     if (!prevProxyState) {
       prevProxyState = readWindowsProxyState();
     }
-    execSync(`reg add "${REG_PATH}" /v ProxyServer /t REG_SZ /d 127.0.0.1:${LOCAL_PORT} /f`, { stdio: 'ignore' });
+    execSync(`reg add "${REG_PATH}" /v ProxyServer /t REG_SZ /d 127.0.0.1:${port} /f`, { stdio: 'ignore' });
     execSync(`reg add "${REG_PATH}" /v ProxyOverride /t REG_SZ /d "localhost;127.*;10.*;192.168.*;*.local;<local>" /f`, { stdio: 'ignore' });
     execSync(`reg add "${REG_PATH}" /v ProxyEnable /t REG_DWORD /d 1 /f`, { stdio: 'ignore' });
     notifyWindowsProxyChanged();
@@ -1551,44 +1551,53 @@ async function start() {
     forceTimer.unref();
   };
 
+  const listenSafe = (srv, port) => new Promise((resolve, reject) => {
+    const onErr = err => {
+      if (err?.code === 'EADDRINUSE' && port !== 0) {
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => resolve(srv.address().port));
+      } else {
+        reject(err);
+      }
+    };
+    srv.once('error', onErr);
+    srv.listen(port, '127.0.0.1', () => {
+      srv.off('error', onErr);
+      resolve(srv.address().port);
+    });
+  });
+
+  const activeSocksPort = await listenSafe(socksServer, TUN_MODE ? 0 : SOCKS_PORT);
+  const activeHttpPort = await listenSafe(server, LOCAL_PORT);
+
   server.on('error', err => {
-    const msg = err?.code === 'EADDRINUSE'
-      ? `Port ${LOCAL_PORT} zaten kullanımda. VPN_PORT ile farklı port seçin veya açık VPN penceresini kapatın.`
-      : `Yerel proxy sunucusu hatası: ${err?.message || err}`;
-    logError('❌ Hata:', msg);
+    logError('❌ Yerel proxy sunucusu hatası:', err?.message || err);
     shutdown(1);
   });
 
-  await new Promise((resolve, reject) => {
-    socksServer.once('error', reject);
-    socksServer.listen(SOCKS_PORT, '127.0.0.1', resolve);
-  });
-
-  server.listen(LOCAL_PORT, '127.0.0.1', async () => {
-    if (TUN_MODE) {
-      try {
-        logInfo('⏳ Tam Oyun VPN (Wintun) bağdaştırıcısı hazırlanıyor...');
-        const extraIps = pool.channels.map(ch => ch.conn?.ws?._socket?.remoteAddress).filter(Boolean);
-        tunManager = await startTunManager({ tunnelUrl: pool.baseUrl, socksPort: SOCKS_PORT, extraBypassIps: extraIps });
-        logInfo(`🌐 Tam Oyun VPN (TUN)   : ${tunManager.ifaceName} (TCP + UDP aktif!)`);
-      } catch (err) {
-        logError('❌ Tam TUN Modu başlatılamadı:', err.message);
-        shutdown(1);
-        return;
-      }
-    } else {
-      setWindowsProxy(true);
-      logInfo(`✅ Sistem Proxy Aktif    : 127.0.0.1:${LOCAL_PORT}`);
+  if (TUN_MODE) {
+    try {
+      logInfo('⏳ Tam Oyun VPN (Wintun) bağdaştırıcısı hazırlanıyor...');
+      const extraIps = pool.channels.map(ch => ch.conn?.ws?._socket?.remoteAddress).filter(Boolean);
+      tunManager = await startTunManager({ tunnelUrl: pool.baseUrl, socksPort: activeSocksPort, extraBypassIps: extraIps });
+      logInfo(`🌐 Tam Oyun VPN (TUN)   : ${tunManager.ifaceName} (TCP + UDP aktif!)`);
+    } catch (err) {
+      logError('❌ Tam TUN Modu başlatılamadı:', err.message);
+      shutdown(1);
+      return;
     }
-    logInfo(`🧦 SOCKS5 (TCP + UDP)    : 127.0.0.1:${SOCKS_PORT}`);
-    logInfo('==================================================================');
-    logInfo('🚀 Bilgisayarınızdaki tüm trafik GitHub ağı üzerinden akıyor!');
-    logInfo('⏹️  Kapatmak için bu pencereyi kapatın (Ctrl+C).');
-    logInfo('==================================================================');
-    renderStats(true);
-    statsTimer = setInterval(() => renderStats(false), 500);
-    statsTimer.unref();
-  });
+  } else {
+    setWindowsProxy(true, activeHttpPort);
+    logInfo(`✅ Sistem Proxy Aktif    : 127.0.0.1:${activeHttpPort}`);
+  }
+  logInfo(`🧦 SOCKS5 (TCP + UDP)    : 127.0.0.1:${activeSocksPort}`);
+  logInfo('==================================================================');
+  logInfo('🚀 Bilgisayarınızdaki tüm trafik GitHub ağı üzerinden akıyor!');
+  logInfo('⏹️  Kapatmak için bu pencereyi kapatın (Ctrl+C).');
+  logInfo('==================================================================');
+  renderStats(true);
+  statsTimer = setInterval(() => renderStats(false), 500);
+  statsTimer.unref();
 
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
