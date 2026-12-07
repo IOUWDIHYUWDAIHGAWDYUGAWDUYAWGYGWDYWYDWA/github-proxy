@@ -1,5 +1,5 @@
 export function addressToUrl(value) {
-  const input = value.trim();
+  const input = String(value ?? '').trim();
   if (!input) throw new Error('Bir site adresi veya arama yaz.');
   const hasScheme = /^[a-z][a-z\d+.-]*:/i.test(input);
   const candidate = hasScheme ? input : /\s/.test(input) || !input.includes('.') ? `https://duckduckgo.com/?q=${encodeURIComponent(input)}` : `https://${input}`;

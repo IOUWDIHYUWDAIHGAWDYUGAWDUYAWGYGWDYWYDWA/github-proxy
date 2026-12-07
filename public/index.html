@@ -10,10 +10,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="preload" href="/scramjet/scramjet.wasm.wasm" as="fetch" type="application/wasm" crossorigin>
   <link rel="preload" href="/scramjet/scramjet.all.js" as="script">
-  <link rel="preload" href="/scramjet/scramjet.sync.js" as="script">
   <link rel="preload" href="/baremux/index.js" as="script">
-  <link rel="preload" href="/baremux/worker.js" as="script">
-  <link rel="preload" href="/epoxy/index.mjs" as="script" crossorigin>
   <script src="/proxy-storage.js" defer></script>
   <script src="/scramjet/scramjet.all.js" defer></script>
   <script src="/baremux/index.js" defer></script>
@@ -96,16 +93,16 @@
           </select>
         </label>
         <div class="mc-buttons">
-          <button type="submit" class="mc-launch-btn">▶ Minecraft'ı Başlat</button>
+          <button type="submit" id="mc-launch-btn" class="mc-launch-btn">▶ Minecraft'ı Başlat</button>
           <button type="button" id="mc-open-proxied" class="mc-alt-btn" title="Oyun sitesi engelliyse yukarıdaki proxy içinden başlat">🌐 Proxy İçinden Başlat</button>
           <button type="button" id="mc-fullscreen" class="mc-alt-btn" hidden>⛶ Tam Ekran</button>
           <button type="button" id="mc-close" class="mc-close-btn" hidden>✕ Kapat</button>
         </div>
       </form>
+      <p id="mc-status" class="mc-status" role="status" aria-live="polite"></p>
+      <p id="mc-error" class="error mc-error" role="alert"></p>
 
-      <div id="mc-viewport" class="mc-viewport" hidden>
-        <iframe id="mc-frame" title="Minecraft Web Client" allow="fullscreen; pointer-lock; autoplay; clipboard-read; clipboard-write" allowfullscreen></iframe>
-      </div>
+      <div id="mc-viewport" class="mc-viewport" hidden></div>
     </section>
 
     <!-- EV BİLGİSAYARIM (SUNSHİNE + UZAKTAN KAPATMA) -->
@@ -118,34 +115,41 @@
         </div>
       </div>
 
-      <form id="pc-unlock-form" class="mc-controls">
+      <form id="pc-unlock-form" class="pc-unlock-form">
         <label>
           <span>Bilgisayar Kontrol Şifresi</span>
           <input id="pc-password" type="password" placeholder="Özel PC şifreni gir..." autocomplete="off" required>
         </label>
-        <div class="mc-buttons">
-          <button type="submit" class="mc-launch-btn">🔓 Kilidi Çöz</button>
-        </div>
+        <button type="submit" id="pc-unlock-btn" class="mc-launch-btn">🔓 Kilidi Çöz</button>
         <p id="pc-error" class="error" role="alert"></p>
       </form>
 
-      <div id="pc-controls-area" hidden style="margin-top: 16px;">
-        <div class="mc-bridge-box" style="margin-bottom: 14px; justify-content: space-between;">
-          <div>
+      <div id="pc-controls-area" class="pc-controls-area" hidden>
+        <div class="mc-bridge-box pc-status-box">
+          <div class="pc-status-row">
             <span class="mc-bridge-label">Sunshine Durumu:</span>
-            <strong id="pc-sunshine-status" style="color: #89d7b3;">Kontrol ediliyor...</strong>
-            <span style="margin: 0 8px; color: #3c4d65;">|</span>
+            <strong id="pc-sunshine-status" class="pc-status-badge">Kontrol ediliyor...</strong>
+            <span class="pc-divider" aria-hidden="true">|</span>
             <span class="mc-bridge-label">Moonlight IP:</span>
             <code id="pc-ts-ip">100.66.11.80</code>
           </div>
           <button type="button" id="pc-copy-ip" class="mc-btn-sm">IP Kopyala</button>
         </div>
         <div class="mc-buttons">
+          <button type="button" id="pc-refresh-btn" class="mc-alt-btn">↻ Durumu Yenile</button>
           <button type="button" id="pc-start-sunshine" class="mc-alt-btn">▶ Sunshine Başlat</button>
-          <a id="pc-sunshine-ui" href="https://100.66.11.80:47990" target="_blank" rel="noopener noreferrer" class="mc-alt-btn" style="text-decoration:none; display:inline-flex; align-items:center;">🖥️ Sunshine Panel (PIN) ↗</a>
+          <a id="pc-sunshine-ui" href="https://100.66.11.80:47990" target="_blank" rel="noopener noreferrer" class="mc-alt-btn pc-link-btn">🖥️ Sunshine Panel (PIN) ↗</a>
           <button type="button" id="pc-shutdown-btn" class="mc-close-btn">🔴 Bilgisayarı Kapat</button>
+          <button type="button" id="pc-lock-btn" class="mc-alt-btn">🔒 Kilitle</button>
         </div>
-        <p id="pc-action-msg" style="margin-top: 10px; font-size: 12px; color: #9bc5ff;"></p>
+        <div id="pc-shutdown-confirm" class="pc-confirm-bar" hidden>
+          <span>Ev bilgisayarını gerçekten kapatmak istiyor musun?</span>
+          <div class="pc-confirm-actions">
+            <button type="button" id="pc-shutdown-confirm-yes" class="mc-close-btn">✓ Evet, Kapat</button>
+            <button type="button" id="pc-shutdown-confirm-cancel" class="mc-alt-btn">İptal</button>
+          </div>
+        </div>
+        <p id="pc-action-msg" class="pc-action-msg" role="status" aria-live="polite"></p>
       </div>
     </section>
 

@@ -159,6 +159,116 @@
 .mc-close-btn:hover {
   background: #3f1e1e;
 }
+.mc-launch-btn:disabled,
+.mc-alt-btn:disabled,
+.mc-close-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.mc-status {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: #9bc5ff;
+}
+.mc-status:empty {
+  display: none;
+}
+.mc-error {
+  margin-top: 10px;
+}
+.pc-unlock-form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  align-items: end;
+}
+.pc-unlock-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 11px;
+  color: #9cadc4;
+}
+.pc-unlock-form input {
+  background: #0c121c;
+  border: 1px solid #304057;
+  border-radius: 9px;
+  color: #e9eef8;
+  height: 42px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-family: inherit;
+  min-width: 0;
+  width: 100%;
+}
+.pc-unlock-form input:focus {
+  outline: none;
+  border-color: var(--blue);
+}
+.pc-controls-area {
+  margin-top: 16px;
+}
+.pc-status-box {
+  margin-bottom: 14px;
+  justify-content: space-between;
+}
+.pc-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pc-divider {
+  color: #3c4d65;
+}
+.pc-status-badge {
+  color: #9bc5ff;
+  font-weight: 600;
+}
+.pc-status-badge.is-running {
+  color: #89d7b3;
+}
+.pc-status-badge.is-stopped {
+  color: #ffb0a7;
+}
+.pc-link-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.pc-confirm-bar {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #632d2d;
+  background: #231418;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #fecaca;
+}
+.pc-confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pc-action-msg {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #9bc5ff;
+}
+.pc-action-msg:empty {
+  display: none;
+}
+.pc-action-msg.is-error {
+  color: #ffb0a7;
+}
+.pc-action-msg.is-success {
+  color: #89d7b3;
+}
 .mc-viewport {
   margin-top: 18px;
   width: 100%;
@@ -183,7 +293,8 @@
   height: 100vh;
 }
 @media (max-width: 760px) {
-  .mc-controls {
+  .mc-controls,
+  .pc-unlock-form {
     grid-template-columns: 1fr;
   }
   .mc-viewport {

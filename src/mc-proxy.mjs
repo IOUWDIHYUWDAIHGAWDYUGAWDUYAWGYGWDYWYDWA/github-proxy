@@ -1,12 +1,21 @@
 import net from 'node:net';
 import { resolveSrv } from 'node:dns/promises';
 import { randomBytes } from 'node:crypto';
-import { Readable } from 'node:stream';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { createSafeResolver, isPublicAddress } from './network.mjs';
+import {
+  createSafeResolver,
+  stripBrackets,
+  validatePublicHost,
+  fetchWithTimeout,
+  pipeUpstreamBody
+} from './network.mjs';
 
 const MC_UPSTREAM = 'https://s.mcraft.fun';
+const MAX_REDIRECTS = 5;
+const MAX_ACTIVE_CONNS = 100;
+const WS_TCP_HIGH_WATER = 1024 * 1024;
+const WS_TCP_LOW_WATER = 256 * 1024;
 
 const MC_FETCH_INTERCEPTOR = `<script>
 (function () {
@@ -49,6 +58,27 @@ const MC_FETCH_INTERCEPTOR = `<script>
 })();
 </script>`;
 
+function resolveSrvWithTimeout(hostname, timeoutMs = 3000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('SRV timeout')), timeoutMs);
+    timer.unref?.();
+    resolveSrv(hostname).then(
+      records => { clearTimeout(timer); resolve(records); },
+      err => { clearTimeout(timer); reject(err); }
+    );
+  });
+}
+
+function safeWsSend(ws, data, cb) {
+  if (ws.readyState !== 1) return false;
+  try {
+    ws.send(data, cb || (() => {}));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Attaches mwc-proxy compatible WebSocket-to-TCP bridge (/api/vm/net/*),
  * CORS-free Resource Pack bridge (/api/mc-fetch),
@@ -56,7 +86,12 @@ const MC_FETCH_INTERCEPTOR = `<script>
  */
 export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
   const mcSockets = new Map();
-  const mcWss = new WebSocketServer({ noServer: true });
+  const activeBridges = new Set();
+  const mcWss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: 16 * 1024 * 1024
+  });
 
   // 1. CORS-Free & Redirect-Safe Resource Pack / Asset Fetch Köprüsü (/api/mc-fetch)
   app.all('/api/mc-fetch', async (req, res) => {
@@ -67,49 +102,76 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
     if (req.method === 'OPTIONS') return res.sendStatus(204);
 
     const targetUrl = String(req.query.url || req.headers['x-target-url'] || '').trim();
-    let parsedUrl;
+    let currentUrl;
     try {
-      parsedUrl = new URL(targetUrl);
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      currentUrl = new URL(targetUrl);
+      if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
         return res.status(400).send('Yalnızca HTTP/HTTPS URL desteklenir.');
       }
     } catch {
       return res.status(400).send('Geçersiz hedef URL.');
     }
 
+    let currentFetch = null;
     try {
-      // SSRF koruması: Hedef alan adının/IP'nin genel internette olduğunu doğrula
-      const host = parsedUrl.hostname;
-      if (net.isIP(host) !== 0) {
-        if (!isPublicAddress(host)) return res.status(403).send('Özel ağ adresine izin verilmiyor.');
-      } else {
-        await safeResolve(host);
+      const method = req.method === 'HEAD' ? 'HEAD' : 'GET';
+      for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        await validatePublicHost(currentUrl.hostname, safeResolve);
+
+        currentFetch = await fetchWithTimeout(
+          currentUrl.href,
+          {
+            method,
+            headers: {
+              'User-Agent': 'Minecraft Java/1.21.11',
+              'Accept': '*/*'
+            },
+            redirect: 'manual'
+          },
+          { res, timeoutMs: 20_000 }
+        );
+
+        const { upstreamRes, detach } = currentFetch;
+        if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+          const loc = upstreamRes.headers.get('location');
+          if (loc) {
+            try { await upstreamRes.body?.cancel?.(); } catch {}
+            detach();
+            currentFetch = null;
+            if (hop === MAX_REDIRECTS) {
+              return res.status(502).send('Çok fazla yönlendirme.');
+            }
+            const nextUrl = new URL(loc, currentUrl);
+            if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+              return res.status(400).send('Geçersiz yönlendirme protokolü.');
+            }
+            currentUrl = nextUrl;
+            continue;
+          }
+        }
+        break;
       }
 
-      const upstreamRes = await fetch(parsedUrl.href, {
-        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers: {
-          'User-Agent': 'Minecraft Java/1.21.11',
-          'Accept': '*/*'
-        },
-        redirect: 'follow'
-      });
-
+      const { upstreamRes, ac, detach } = currentFetch;
       res.status(upstreamRes.status);
-      const passHeaders = ['content-type', 'content-length', 'content-disposition', 'etag', 'last-modified', 'cache-control'];
+      const hasEncoding = upstreamRes.headers.has('content-encoding');
+      const passHeaders = ['content-type', 'content-disposition', 'etag', 'last-modified', 'cache-control', 'accept-ranges', 'content-range'];
+      if (!hasEncoding) passHeaders.push('content-length');
       for (const h of passHeaders) {
         const v = upstreamRes.headers.get(h);
         if (v) res.setHeader(h, v);
       }
 
-      if (req.method === 'HEAD' || !upstreamRes.body) {
-        return res.end();
-      }
-
-      Readable.fromWeb(upstreamRes.body).pipe(res);
+      await pipeUpstreamBody(upstreamRes, res, { ac, detach, headOnly: req.method === 'HEAD' });
     } catch (err) {
+      currentFetch?.detach?.();
+      try { await currentFetch?.upstreamRes?.body?.cancel?.(); } catch {}
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) {
-        res.status(502).send(`Resource pack indirilemedi: ${err.message}`);
+        const status = err.isTimeout ? 504 : (err.statusCode || 502);
+        res.status(status).send(`Resource pack indirilemedi: ${err.message}`);
+      } else {
+        res.destroy();
       }
     }
   });
@@ -130,17 +192,24 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
       return res.status(405).send('Method Not Allowed');
     }
 
+    let fetched = null;
     try {
       const subPath = req.url === '/' ? '/' : req.url;
       const target = `${MC_UPSTREAM}${subPath}`;
-      const upstreamRes = await fetch(target, {
-        method: req.method,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          'Accept': req.headers.accept || '*/*'
-        },
-        redirect: 'follow'
-      });
+      const outHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': req.headers.accept || '*/*'
+      };
+      for (const h of ['if-none-match', 'if-modified-since', 'range']) {
+        if (req.headers[h]) outHeaders[h] = req.headers[h];
+      }
+
+      fetched = await fetchWithTimeout(
+        target,
+        { method: req.method, headers: outHeaders, redirect: 'follow' },
+        { res, timeoutMs: 20_000 }
+      );
+      const { upstreamRes, ac, detach } = fetched;
 
       res.status(upstreamRes.status);
       const contentType = upstreamRes.headers.get('content-type') || 'application/octet-stream';
@@ -148,11 +217,24 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('Content-Security-Policy', "frame-ancestors 'self' https://*.github.io https://*.trycloudflare.com");
 
+      for (const h of ['etag', 'last-modified', 'accept-ranges', 'content-range']) {
+        const v = upstreamRes.headers.get(h);
+        if (v) res.setHeader(h, v);
+      }
+
+      if (upstreamRes.status === 304) {
+        try { await upstreamRes.body?.cancel?.(); } catch {}
+        detach();
+        return res.end();
+      }
+
       if (contentType.includes('text/html')) {
         res.setHeader('Cache-Control', 'no-store');
         let html = await upstreamRes.text();
-        if (html.includes('<head>')) {
-          html = html.replace('<head>', `<head>\n${MC_FETCH_INTERCEPTOR}`);
+        detach();
+        if (res.destroyed || res.writableEnded) return;
+        if (/<head([^>]*)>/i.test(html)) {
+          html = html.replace(/<head([^>]*)>/i, (_, attrs) => `<head${attrs}>\n${MC_FETCH_INTERCEPTOR}`);
         } else {
           html = `${MC_FETCH_INTERCEPTOR}\n${html}`;
         }
@@ -161,16 +243,21 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
 
       const cc = upstreamRes.headers.get('cache-control');
       res.setHeader('Cache-Control', cc || 'public, max-age=3600');
-      const cl = upstreamRes.headers.get('content-length');
-      if (cl) res.setHeader('Content-Length', cl);
-
-      if (req.method === 'HEAD' || !upstreamRes.body) {
-        return res.end();
+      if (!upstreamRes.headers.has('content-encoding')) {
+        const cl = upstreamRes.headers.get('content-length');
+        if (cl) res.setHeader('Content-Length', cl);
       }
-      Readable.fromWeb(upstreamRes.body).pipe(res);
+
+      await pipeUpstreamBody(upstreamRes, res, { ac, detach, headOnly: req.method === 'HEAD' });
     } catch (err) {
+      fetched?.detach?.();
+      try { await fetched?.upstreamRes?.body?.cancel?.(); } catch {}
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) {
-        res.status(502).send(`Minecraft istemcisi yüklenemedi: ${err.message}`);
+        const status = err.isTimeout ? 504 : 502;
+        res.status(status).send(`Minecraft istemcisi yüklenemedi: ${err.message}`);
+      } else {
+        res.destroy();
       }
     }
   });
@@ -189,6 +276,10 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
   });
 
   router.use(express.json({ limit: '16kb' }));
+  router.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    res.status(err.status || 400).json({ code: err.status || 400, error: 'Geçersiz istek gövdesi.' });
+  });
 
   router.get('/connect', (req, res) => {
     res.json({
@@ -200,11 +291,15 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
   });
 
   router.post('/connect', async (req, res) => {
-    const rawHost = String(req.body?.host || '').trim();
-    const rawPort = Number(req.body?.port || 25565);
+    const rawHost = stripBrackets(req.body?.host);
+    const rawPort = Number(req.body?.port ?? 25565);
 
     if (!rawHost || !Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) {
       return res.status(400).json({ code: 400, error: 'Geçersiz sunucu adresi veya port.' });
+    }
+
+    if (mcSockets.size + activeBridges.size >= MAX_ACTIVE_CONNS) {
+      return res.status(429).json({ code: 429, error: 'Çok fazla aktif Minecraft bağlantısı.' });
     }
 
     let targetHost = rawHost;
@@ -212,12 +307,18 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
 
     try {
       // Eğer varsayılan port (25565) ise Minecraft SRV kaydını kontrol et (Aternos vb. için)
-      if (targetPort === 25565 && net.isIP(targetHost) === 0) {
+      if (targetPort === 25565 && net.isIP(targetHost) === 0 && !/^localhost\.?$|\.(?:localhost|local|internal)\.?$/i.test(targetHost)) {
         try {
-          const srvRecords = await resolveSrv(`_minecraft._tcp.${targetHost}`);
-          if (srvRecords && srvRecords.length > 0 && srvRecords[0].name) {
-            targetHost = srvRecords[0].name.replace(/\.$/, '');
-            if (srvRecords[0].port) targetPort = Number(srvRecords[0].port);
+          const srvRecords = await resolveSrvWithTimeout(`_minecraft._tcp.${targetHost}`, 3000);
+          if (Array.isArray(srvRecords) && srvRecords.length > 0) {
+            srvRecords.sort((a, b) => (a.priority - b.priority) || (b.weight - a.weight));
+            const best = srvRecords[0];
+            const srvHost = stripBrackets(best?.name).replace(/\.$/, '');
+            const srvPort = Number(best?.port);
+            if (srvHost && Number.isInteger(srvPort) && srvPort >= 1 && srvPort <= 65535) {
+              targetHost = srvHost;
+              targetPort = srvPort;
+            }
           }
         } catch {
           // SRV kaydı yoksa normal host ile devam et
@@ -225,66 +326,76 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
       }
 
       // SSRF koruması: Yalnızca genel internetteki sunuculara izin ver
-      let resolvedIp;
-      if (net.isIP(targetHost) !== 0) {
-        if (!isPublicAddress(targetHost)) {
-          return res.status(403).json({ code: 403, error: 'Yerel veya özel ağ adreslerine izin verilmiyor.' });
-        }
-        resolvedIp = targetHost;
-      } else {
-        resolvedIp = await safeResolve(targetHost);
-      }
+      const resolvedIp = await validatePublicHost(targetHost, safeResolve);
+      if (res.destroyed || res.writableEnded) return;
 
       const socket = net.connect({
         host: resolvedIp,
-        port: targetPort,
-        timeout: 8000
+        port: targetPort
       });
       socket.setNoDelay(true);
+      socket.setKeepAlive(true, 15_000);
+      socket.setTimeout(10_000);
 
       let responded = false;
+      const onClientAbort = () => {
+        if (!responded) {
+          responded = true;
+          if (!socket.destroyed) socket.destroy();
+        }
+      };
+      res.once('close', onClientAbort);
 
       socket.on('timeout', () => {
         if (!responded) {
           responded = true;
-          res.status(504).json({
-            code: 504,
-            error: `Sunucu zaman aşımına uğradı (${rawHost}:${rawPort}).`
-          });
+          res.off('close', onClientAbort);
+          if (!res.headersSent && !res.destroyed) {
+            res.status(504).json({
+              code: 504,
+              error: `Sunucu zaman aşımına uğradı (${rawHost}:${rawPort}).`
+            });
+          }
+          socket.destroy();
         }
-        socket.destroy();
       });
 
       socket.on('error', err => {
         if (!responded) {
           responded = true;
-          res.status(502).json({
-            code: 502,
-            error: `Minecraft sunucusuna bağlanılamadı: ${err.message}`
-          });
+          res.off('close', onClientAbort);
+          if (!res.headersSent && !res.destroyed) {
+            res.status(502).json({
+              code: 502,
+              error: `Minecraft sunucusuna bağlanılamadı: ${err.message}`
+            });
+          }
         }
-        socket.destroy();
+        if (!socket.destroyed) socket.destroy();
       });
 
       socket.on('connect', () => {
-        if (responded || res.headersSent) {
-          socket.destroy();
+        res.off('close', onClientAbort);
+        if (responded || res.headersSent || res.destroyed) {
+          if (!socket.destroyed) socket.destroy();
           return;
         }
         responded = true;
 
-        if (mcSockets.size >= 100) {
+        if (mcSockets.size + activeBridges.size >= MAX_ACTIVE_CONNS) {
           socket.destroy();
           return res.status(429).json({ code: 429, error: 'Çok fazla aktif Minecraft bağlantısı.' });
         }
 
         const token = randomBytes(24).toString('hex');
+        socket.setTimeout(0);
         socket.pause();
+
         const connectTimer = setTimeout(() => {
           const pending = mcSockets.get(token);
           if (pending) {
             mcSockets.delete(token);
-            pending.socket.destroy();
+            if (!pending.socket.destroyed) pending.socket.destroy();
           }
         }, 30_000);
         connectTimer.unref();
@@ -305,15 +416,16 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
         });
       });
     } catch (err) {
-      if (!res.headersSent) {
-        res.status(403).json({ code: 403, error: err.message || 'Bağlantı reddedildi.' });
+      if (!res.headersSent && !res.destroyed) {
+        const status = err.statusCode || 403;
+        res.status(status).json({ code: status, error: err.message || 'Bağlantı reddedildi.' });
       }
     }
   });
 
   app.use('/api/vm/net', router);
 
-  return function handleMinecraftUpgrade(req, socket, head) {
+  function handleMinecraftUpgrade(req, socket, head) {
     let pathname, searchParams;
     try {
       const parsed = new URL(req.url, 'http://localhost');
@@ -324,12 +436,15 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
     }
 
     if (pathname === '/api/vm/net/ping') {
+      socket.on('error', () => { if (!socket.destroyed) socket.destroy(); });
       mcWss.handleUpgrade(req, socket, head, ws => {
+        ws.on('error', () => {});
+        ws._socket?.setNoDelay?.(true);
         ws.on('message', data => {
           const text = data.toString();
           if (text.startsWith('ping:')) {
             const id = text.slice(5);
-            ws.send(`pong:${id}:1`);
+            safeWsSend(ws, `pong:${id}:1`);
           }
         });
       });
@@ -337,9 +452,14 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
     }
 
     if (pathname === '/api/vm/net/socket') {
+      socket.on('error', () => { if (!socket.destroyed) socket.destroy(); });
       const token = searchParams.get('token');
       const entry = token ? mcSockets.get(token) : null;
-      if (!entry) {
+      if (!entry || entry.socket.destroyed) {
+        if (entry) {
+          clearTimeout(entry.connectTimer);
+          mcSockets.delete(token);
+        }
         socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
         return true;
       }
@@ -348,40 +468,134 @@ export function attachMinecraftProxy(app, safeResolve = createSafeResolver()) {
       mcSockets.delete(token);
       const tcpSocket = entry.socket;
 
+      const onPreUpgradeClose = () => {
+        if (!tcpSocket.destroyed) tcpSocket.destroy();
+      };
+      socket.once('close', onPreUpgradeClose);
+
       mcWss.handleUpgrade(req, socket, head, ws => {
+        socket.off('close', onPreUpgradeClose);
+
+        if (tcpSocket.destroyed) {
+          try { ws.close(); } catch { try { ws.terminate(); } catch {} }
+          return;
+        }
+
+        ws._socket?.setNoDelay?.(true);
+        ws._socket?.setKeepAlive?.(true, 15_000);
         tcpSocket.setTimeout(0);
-        tcpSocket.resume();
+        tcpSocket.setKeepAlive(true, 15_000);
+
+        let cleaned = false;
+        let tcpPaused = false;
+        let wsPaused = false;
+        let isAlive = true;
+
+        const wsBuffered = () => (ws.bufferedAmount || 0) + (ws._socket?.writableLength || 0);
+        const maybeResumeTcp = () => {
+          if (tcpPaused && !tcpSocket.destroyed && wsBuffered() <= WS_TCP_LOW_WATER) {
+            tcpPaused = false;
+            tcpSocket.resume();
+          }
+        };
+
+        const cleanup = (force = false) => {
+          if (cleaned) return;
+          cleaned = true;
+          activeBridges.delete(cleanup);
+          clearInterval(heartbeat);
+          if (!tcpSocket.destroyed) tcpSocket.destroy();
+          if (force) {
+            try { ws.terminate(); } catch {}
+          } else if (ws.readyState === 0 || ws.readyState === 1) {
+            try { ws.close(); } catch { try { ws.terminate(); } catch {} }
+            const closeTimer = setTimeout(() => {
+              if (ws.readyState !== 3) try { ws.terminate(); } catch {}
+            }, 3000);
+            closeTimer.unref?.();
+            ws.once('close', () => clearTimeout(closeTimer));
+          }
+        };
+
+        activeBridges.add(cleanup);
+
+        const heartbeat = setInterval(() => {
+          if (ws.readyState !== 1) return cleanup(true);
+          if (!isAlive) return cleanup(true);
+          isAlive = false;
+          try { ws.ping(); } catch { cleanup(true); }
+        }, 30_000);
+        heartbeat.unref?.();
+
+        ws.on('pong', () => { isAlive = true; });
+        ws._socket?.on('drain', maybeResumeTcp);
 
         ws.on('message', (data, isBinary) => {
           if (!isBinary && data.toString().startsWith('ping:')) {
-            ws.send(`pong:${data.toString().slice(5)}`);
+            safeWsSend(ws, `pong:${data.toString().slice(5)}`);
             return;
           }
-          if (!tcpSocket.destroyed) {
-            tcpSocket.write(Buffer.isBuffer(data) ? data : Buffer.from(data));
+          if (tcpSocket.destroyed || !tcpSocket.writable) return cleanup();
+          try {
+            const payload = Buffer.isBuffer(data) ? data : Buffer.from(data);
+            const canWrite = tcpSocket.write(payload);
+            if (!canWrite && !wsPaused && ws.readyState === 1) {
+              wsPaused = true;
+              ws.pause();
+            }
+          } catch {
+            cleanup(true);
+          }
+        });
+
+        tcpSocket.on('drain', () => {
+          if (wsPaused && ws.readyState === 1) {
+            wsPaused = false;
+            ws.resume();
           }
         });
 
         tcpSocket.on('data', chunk => {
-          if (ws.readyState === 1) {
-            ws.send(chunk, { binary: true }, () => {});
+          if (ws.readyState !== 1) return;
+          try {
+            ws.send(chunk, { binary: true }, () => maybeResumeTcp());
+            if (wsBuffered() >= WS_TCP_HIGH_WATER && !tcpPaused && !tcpSocket.destroyed) {
+              tcpPaused = true;
+              tcpSocket.pause();
+            }
+          } catch {
+            cleanup(true);
           }
         });
 
-        const cleanup = () => {
-          if (!tcpSocket.destroyed) tcpSocket.destroy();
-          if (ws.readyState === 0 || ws.readyState === 1) ws.close();
-        };
+        ws.on('close', () => cleanup(false));
+        ws.on('error', () => cleanup(true));
+        tcpSocket.on('end', () => cleanup(false));
+        tcpSocket.on('close', () => cleanup(false));
+        tcpSocket.on('error', () => cleanup(true));
 
-        ws.on('close', cleanup);
-        ws.on('error', cleanup);
-        tcpSocket.on('end', cleanup);
-        tcpSocket.on('close', cleanup);
-        tcpSocket.on('error', cleanup);
+        tcpSocket.resume();
       });
       return true;
     }
 
     return false;
+  }
+
+  handleMinecraftUpgrade.closeAll = () => {
+    for (const [token, entry] of mcSockets) {
+      clearTimeout(entry.connectTimer);
+      if (!entry.socket.destroyed) entry.socket.destroy();
+      mcSockets.delete(token);
+    }
+    for (const cleanup of [...activeBridges]) {
+      cleanup(true);
+    }
+    for (const client of mcWss.clients) {
+      try { client.terminate(); } catch {}
+    }
+    try { mcWss.close(); } catch {}
   };
+
+  return handleMinecraftUpgrade;
 }

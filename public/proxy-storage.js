@@ -3,6 +3,7 @@
 // empty version-1 database permanently. Bootstrap the schema in either realm.
 // Keep the old database untouched; other apps may also use "$scramjet".
 (() => {
+  if (typeof IDBFactory === 'undefined') return;
   const marker = Symbol.for('github-proxy.storage');
   const factory = IDBFactory.prototype;
   if (factory[marker]) return;

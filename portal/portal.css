@@ -54,6 +54,10 @@
   background: #1e2c40;
   border-color: #6382ad;
 }
+.refresh:disabled {
+  opacity: .6;
+  cursor: wait;
+}
 
 /* DOĞRUDAN GİTHUB PAGES İÇİNDE GÖMÜLÜ CANLI GÖRÜNÜM */
 .live-container {
@@ -126,6 +130,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .tool-btn {
@@ -148,6 +153,34 @@
   background: #2a3c56;
   border-color: #55719a;
   color: #ffffff;
+}
+
+.tool-btn.active {
+  background: #1b3554;
+  border-color: #7eb3ff;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(126, 179, 255, 0.25);
+}
+
+.tool-btn.is-online::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+.tool-btn:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+
+.live-notice {
+  padding: 8px 20px;
+  background: #1b2434;
+  border-bottom: 1px solid #2b3c54;
+  color: #ffd08a;
+  font-size: 12px;
 }
 
 .tool-btn.danger {
