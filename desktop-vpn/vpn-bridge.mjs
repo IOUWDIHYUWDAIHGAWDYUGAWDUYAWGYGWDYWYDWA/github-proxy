@@ -1,14 +1,25 @@
 import http from 'node:http';
-import net from 'node:net';
 import { execSync } from 'node:child_process';
-import { client as wispClient } from '@mercuryworkshop/wisp-js/client';
+import WebSocket from 'ws';
+
+// wisp-client.mjs yüklenmeden ÖNCE globalThis.WebSocket'i Origin/Cookie destekli ws ile değiştiriyoruz
+let currentWsOptions = {};
+globalThis.WebSocket = class AuthWebSocket extends WebSocket {
+  constructor(url, protocols) {
+    super(url, protocols ? (Array.isArray(protocols) ? protocols : [protocols]) : [], currentWsOptions);
+  }
+};
+
+const { client: wispClient } = await import(new URL('../node_modules/@mercuryworkshop/wisp-js/dist/wisp-client.mjs', import.meta.url).href);
 
 const STATUS_URL = 'https://iouwdihyuwdaihgawdyugawduyawgygwdywydwa.github.io/github-proxy/status.json';
 const PROXY_USER = process.env.PROXY_USER || 'proxy';
 const PROXY_PASS = process.env.PROXY_PASSWORD || '@hmet355';
 const LOCAL_PORT = Number(process.env.VPN_PORT || 10808);
+const AUTO_SYS_PROXY = process.env.NO_SYS_PROXY !== '1';
 
 function setWindowsProxy(enable) {
+  if (!AUTO_SYS_PROXY) return;
   try {
     const regPath = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
     if (enable) {
@@ -55,22 +66,27 @@ class WispPool {
     this.connecting = null;
   }
 
-  async getConnection() {
-    if (this.conn && this.conn.ws?.readyState === 1) return this.conn;
+  async getConnection(forceRefresh = false) {
+    if (!forceRefresh && this.conn && this.conn.connected && this.conn.ws?.readyState === 1) return this.conn;
     if (this.connecting) return this.connecting;
 
-    this.connecting = new Promise((resolve, reject) => {
-      // Node 24 yerleşik WebSocket'i custom header desteklemiyor olabilir, ws paketi kullanabiliriz
-      import('ws').then(({ default: WebSocket }) => {
-        const ws = new WebSocket(this.wispUrl, {
+    this.connecting = (async () => {
+      if (forceRefresh) {
+        this.baseUrl = await getActiveTunnel();
+        this.cookie = await loginAndGetCookie(this.baseUrl);
+        this.wispUrl = this.baseUrl.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') + '/wisp/';
+      }
+
+      return await new Promise((resolve, reject) => {
+        currentWsOptions = {
+          perMessageDeflate: false,
           headers: {
             Origin: this.baseUrl,
             Cookie: this.cookie
           }
-        });
-        ws.binaryType = 'arraybuffer';
+        };
 
-        const conn = new wispClient.ClientConnection(this.wispUrl, ws);
+        const conn = new wispClient.ClientConnection(this.wispUrl, { wisp_version: 1 });
         conn.onopen = () => {
           this.conn = conn;
           this.connecting = null;
@@ -78,20 +94,29 @@ class WispPool {
         };
         conn.onclose = () => {
           if (this.conn === conn) this.conn = null;
+          if (this.connecting) {
+            this.connecting = null;
+            reject(new Error('Wisp bağlantısı kapandı.'));
+          }
         };
         conn.onerror = err => {
           this.connecting = null;
-          reject(err || new Error('Wisp bağlantı hatası'));
+          reject(err instanceof Error ? err : new Error(err?.message || 'Wisp bağlantı hatası'));
         };
-      }).catch(reject);
-    });
+      });
+    })();
 
     return this.connecting;
   }
 
   async openTcpStream(host, port) {
-    const conn = await this.getConnection();
-    return conn.create_stream(host, port, 'tcp');
+    try {
+      const conn = await this.getConnection(false);
+      return conn.create_stream(host, port, 'tcp');
+    } catch {
+      const conn = await this.getConnection(true);
+      return conn.create_stream(host, port, 'tcp');
+    }
   }
 }
 
@@ -135,7 +160,6 @@ async function start() {
   console.log('⚡ Wisp Tüneli Hazır   : wss://.../wisp/');
 
   const server = http.createServer(async (req, res) => {
-    // Düz HTTP isteklerini /api/fetch üzerinden yönlendir
     try {
       const targetUrl = req.url.startsWith('http') ? req.url : `http://${req.headers.host}${req.url}`;
       const chunks = [];
