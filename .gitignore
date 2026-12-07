@@ -14,3 +14,6 @@ portal-dist/
 desktop/dist/
 *.conf
 *.conf.dpapi
+
+desktop-vpn/tun/
+desktop-vpn/last-tunnel.txt

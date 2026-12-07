@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import readline from 'node:readline';
 import { execSync } from 'node:child_process';
 import WebSocket from 'ws';
+import { createSocks5Server, startTunManager } from './socks-tun.mjs';
 
 // wisp-client.mjs yüklenmeden ÖNCE globalThis.WebSocket'i optimize edilmiş AuthWebSocket ile değiştiriyoruz
 let currentWsOptions = {};
@@ -29,7 +30,12 @@ const LOCAL_PORT = (() => {
   const n = Number(process.env.VPN_PORT || 10808);
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 10808;
 })();
-const AUTO_SYS_PROXY = process.env.NO_SYS_PROXY !== '1';
+const SOCKS_PORT = (() => {
+  const n = Number(process.env.SOCKS_PORT || (LOCAL_PORT < 65535 ? LOCAL_PORT + 1 : 10809));
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : 10809;
+})();
+const TUN_MODE = process.env.TUN_MODE === '1' || process.argv.includes('--tun');
+const AUTO_SYS_PROXY = process.env.NO_SYS_PROXY !== '1' && !TUN_MODE;
 const POOL_SIZE = (() => {
   const n = Number(process.env.WISP_POOL_SIZE || 4); // Paralel çoklu Wisp tünel havuzu (Head-of-line blocking önler)
   return Number.isInteger(n) ? Math.min(12, Math.max(1, n)) : 4;
@@ -939,11 +945,11 @@ export class WispPool {
     return best;
   }
 
-  _tryCreateStream(ch, host, port) {
+  _tryCreateStream(ch, host, port, type = 'tcp') {
     const conn = ch.conn;
     if (!conn || !conn.connected || conn.ws?.readyState !== 1) return null;
     try {
-      const stream = conn.create_stream(host, port, 'tcp');
+      const stream = conn.create_stream(host, port, type);
       if (!stream || !stream.open) return null;
       return { stream, channel: ch };
     } catch {
@@ -952,7 +958,7 @@ export class WispPool {
     }
   }
 
-  async openTcpStream(host, port) {
+  async openStream(host, port, type = 'tcp') {
     if (this.closed) throw new Error('Wisp havuzu kapalı.');
     const excluded = new Set();
 
@@ -960,7 +966,7 @@ export class WispPool {
     while (true) {
       const ch = this._pickReadyChannel(excluded);
       if (!ch) break;
-      const opened = this._tryCreateStream(ch, host, port);
+      const opened = this._tryCreateStream(ch, host, port, type);
       if (opened) return opened;
       excluded.add(ch);
       this.onChannelDropped(ch);
@@ -978,7 +984,7 @@ export class WispPool {
       excluded.add(ch);
       try {
         await ch.ensureConnected(false);
-        const opened = this._tryCreateStream(ch, host, port);
+        const opened = this._tryCreateStream(ch, host, port, type);
         if (opened) return opened;
       } catch (err) {
         lastError = err;
@@ -999,11 +1005,19 @@ export class WispPool {
           this.channels[i].ensureConnected(false).catch(() => {});
         }
       }
-      const opened = this._tryCreateStream(ch, host, port);
+      const opened = this._tryCreateStream(ch, host, port, type);
       if (opened) return opened;
     }
 
-    throw lastError || new Error('Wisp TCP akışı açılamadı.');
+    throw lastError || new Error(`Wisp ${type.toUpperCase()} akışı açılamadı.`);
+  }
+
+  async openTcpStream(host, port) {
+    return this.openStream(host, port, 'tcp');
+  }
+
+  async openUdpStream(host, port) {
+    return this.openStream(host, port, 'udp');
   }
 
   closeAll() {
@@ -1502,7 +1516,19 @@ async function start() {
     }
   });
 
+  const recordTraffic = ({ down = 0, up = 0, target = '', activeDelta = 0, totalDelta = 0 } = {}) => {
+    if (down) totalBytesDown += down;
+    if (up) totalBytesUp += up;
+    if (activeDelta) activeStreams = Math.max(0, activeStreams + activeDelta);
+    if (totalDelta) totalConnections += totalDelta;
+    if (target) lastTarget = target;
+    statsDirty = true;
+  };
+
+  const socksServer = createSocks5Server({ pool, pipeStreamToSocket, safeCloseStream, recordTraffic });
+
   let statsTimer = null;
+  let tunManager = null;
   let shuttingDown = false;
 
   const shutdown = (exitCode = 0) => {
@@ -1513,8 +1539,11 @@ async function start() {
       statsTimer = null;
     }
     closePrompt();
-    logInfo('\n🛑 Sistem proxy kapatılıyor ve normal internete dönülüyor...');
+    logInfo('\n🛑 VPN / Proxy kapatılıyor ve normal internete dönülüyor...');
+    try { tunManager?.stop?.(); } catch {}
     restoreWindowsProxySync();
+    try { socksServer.closeAllRelays?.(); } catch {}
+    try { socksServer.close(); } catch {}
     pool.closeAll();
     try { server.closeAllConnections?.(); } catch {}
     server.close(() => process.exit(exitCode));
@@ -1530,9 +1559,27 @@ async function start() {
     shutdown(1);
   });
 
-  server.listen(LOCAL_PORT, '127.0.0.1', () => {
-    setWindowsProxy(true);
-    logInfo(`✅ Sistem Proxy Aktif    : 127.0.0.1:${LOCAL_PORT}`);
+  await new Promise((resolve, reject) => {
+    socksServer.once('error', reject);
+    socksServer.listen(SOCKS_PORT, '127.0.0.1', resolve);
+  });
+
+  server.listen(LOCAL_PORT, '127.0.0.1', async () => {
+    if (TUN_MODE) {
+      try {
+        const extraIps = pool.channels.map(ch => ch.conn?.ws?._socket?.remoteAddress).filter(Boolean);
+        tunManager = await startTunManager({ tunnelUrl, socksPort: SOCKS_PORT, extraBypassIps: extraIps });
+        logInfo(`🌐 Tam Oyun VPN (TUN)   : ${tunManager.ifaceName} (TCP + UDP aktif!)`);
+      } catch (err) {
+        logError('❌ Tam TUN Modu başlatılamadı:', err.message);
+        shutdown(1);
+        return;
+      }
+    } else {
+      setWindowsProxy(true);
+      logInfo(`✅ Sistem Proxy Aktif    : 127.0.0.1:${LOCAL_PORT}`);
+    }
+    logInfo(`🧦 SOCKS5 (TCP + UDP)    : 127.0.0.1:${SOCKS_PORT}`);
     logInfo('==================================================================');
     logInfo('🚀 Bilgisayarınızdaki tüm trafik GitHub ağı üzerinden akıyor!');
     logInfo('⏹️  Kapatmak için bu pencereyi kapatın (Ctrl+C).');

@@ -1,4 +1,5 @@
 import net from 'node:net';
+import dgram from 'node:dgram';
 import { lookup } from 'node:dns/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -167,12 +168,12 @@ export async function validatePublicHost(hostname, safeResolve, { allowLoopback 
   }
 }
 
-export function configureNetwork({ resolver = createSafeResolver(), ports = null } = {}) {
+export function configureNetwork({ resolver = createSafeResolver(), ports = null, allowUdp = true, allowDirectIp = true } = {}) {
   Object.assign(wisp.options, {
-    allow_direct_ip: false,
+    allow_direct_ip: allowDirectIp,
     allow_private_ips: false,
     allow_loopback_ips: false,
-    allow_udp_streams: false,
+    allow_udp_streams: allowUdp,
     allow_tcp_streams: true,
     port_whitelist: ports, // null means all TCP ports (1-65535) are allowed
     stream_limit_total: 512,
@@ -394,6 +395,153 @@ export class SafeTCPSocket {
   }
 }
 
+const UDP_IDLE_MS = 65_000;
+const UDP_HIGH_QUEUE = 128;
+
+/**
+ * Hardened Wisp UDPSocket with SSRF protection (public unicast IPs only),
+ * bounded datagram queue, inactivity timeout, and safe teardown.
+ */
+export class SafeUDPSocket {
+  constructor(hostname, port) {
+    this.hostname = stripBrackets(hostname);
+    this.port = port;
+    this.socket = null;
+    this.connected = false;
+    this.closed = false;
+    this.chunks = [];
+    this.recvWaiter = null;
+    this.idleTimer = null;
+  }
+
+  _touchIdle() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    if (this.closed) return;
+    this.idleTimer = setTimeout(() => this.close(), UDP_IDLE_MS);
+    this.idleTimer.unref?.();
+  }
+
+  _wakeRecv(chunk) {
+    if (this.recvWaiter) {
+      const resolve = this.recvWaiter;
+      this.recvWaiter = null;
+      resolve(chunk);
+      return true;
+    }
+    return false;
+  }
+
+  async connect() {
+    if (this.closed) throw new Error('UDP bağlantısı kapatıldı.');
+    if (!this.hostname || !Number.isInteger(this.port) || this.port < 1 || this.port > 65535) {
+      throw new Error('Geçersiz hedef adres veya UDP port.');
+    }
+
+    const allowLoopback = Boolean(wisp.options.allow_loopback_ips);
+    const allowPrivate = Boolean(wisp.options.allow_private_ips);
+
+    let ip;
+    if (net.isIP(this.hostname) !== 0) {
+      if (!wisp.options.allow_direct_ip) throw new Error('Doğrudan IP engellendi.');
+      ip = this.hostname;
+    } else if (typeof wisp.options.dns_method === 'function') {
+      ip = stripBrackets(await wisp.options.dns_method(this.hostname));
+    } else {
+      ip = stripBrackets((await lookup(this.hostname)).address);
+    }
+
+    if (!isAllowedAddress(ip, { allowLoopback, allowPrivate })) {
+      throw new Error('Hedef genel internette değil.');
+    }
+    if (this.closed) throw new Error('UDP bağlantısı kapatıldı.');
+
+    const family = net.isIPv6(ip) ? 'udp6' : 'udp4';
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = err => {
+        if (settled) return;
+        settled = true;
+        if (err) reject(err);
+        else resolve();
+      };
+
+      const socket = dgram.createSocket(family);
+      this.socket = socket;
+
+      socket.on('connect', () => {
+        if (this.closed) {
+          try { socket.close(); } catch {}
+          finish(new Error('UDP bağlantısı kapatıldı.'));
+          return;
+        }
+        this.connected = true;
+        this._touchIdle();
+        finish();
+      });
+
+      socket.on('message', data => {
+        if (this.closed) return;
+        this._touchIdle();
+        if (this._wakeRecv(data)) return;
+        if (this.chunks.length >= UDP_HIGH_QUEUE) this.chunks.shift();
+        this.chunks.push(data);
+      });
+
+      socket.on('error', err => {
+        if (!this.connected) finish(err);
+        this.close();
+      });
+
+      socket.on('close', () => {
+        this.socket = null;
+        if (!this.closed) this.close();
+      });
+
+      try {
+        socket.connect(this.port, ip);
+      } catch (err) {
+        finish(err);
+      }
+    });
+  }
+
+  async recv() {
+    if (this.closed && this.chunks.length === 0) return null;
+    if (this.chunks.length > 0) return this.chunks.shift();
+    if (this.closed) return null;
+    return await new Promise(resolve => {
+      this.recvWaiter = resolve;
+    });
+  }
+
+  async send(data) {
+    const socket = this.socket;
+    if (this.closed || !socket || !this.connected) return;
+    this._touchIdle();
+    try {
+      socket.send(data);
+    } catch {}
+  }
+
+  pause() {}
+  resume() {}
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    this._wakeRecv(null);
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) {
+      try { socket.close(); } catch {}
+    }
+  }
+}
+
 const WS_HIGH_WATER = 4 * 1024 * 1024;
 const WS_LOW_WATER = 1 * 1024 * 1024;
 
@@ -431,6 +579,7 @@ export function createWispUpgradeHandler() {
     const wispVersion = (req.headers['sec-websocket-protocol'] && wisp.options.wisp_version === 2) ? 2 : 1;
     const conn = new wisp.ServerConnection(ws, req.url, {
       TCPSocket: SafeTCPSocket,
+      UDPSocket: SafeUDPSocket,
       wisp_version: wispVersion,
       ping_interval: 25
     });
