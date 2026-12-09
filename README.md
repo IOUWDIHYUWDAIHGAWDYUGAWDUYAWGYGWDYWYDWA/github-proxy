@@ -2,9 +2,9 @@
 
 <!-- LIVE_PREVIEW_STATUS:START -->
 > ### 🟢 CANLI PROXY TÜNELİ AKTİF
-> * 🔗 **Doğrudan Cloudflare Adresi:** [https://plane-contrast-sort-catherine.trycloudflare.com](https://plane-contrast-sort-catherine.trycloudflare.com)
+> * 🔗 **Doğrudan Cloudflare Adresi:** [https://normally-heat-aberdeen-medicines.trycloudflare.com](https://normally-heat-aberdeen-medicines.trycloudflare.com)
 > * 🌐 **Sabit GitHub Pages Sayfası:** [https://iouwdihyuwdaihgawdyugawduyawgygwdywydwa.github.io/github-proxy/](https://iouwdihyuwdaihgawdyugawduyawgygwdywydwa.github.io/github-proxy/)
-> * ⏱️ **Kalan Süre:** ~45 dakika (Bitiş: 9.12.2026 19:19 TSİ)
+> * ⏱️ **Kalan Süre:** ~5 saat 44 dakika (Bitiş: 10.12.2026 01:05 TSİ)
 > * ⚡ **Yenileme:** Oturum otomatik olarak yenilenir veya Actions üzerinden dilediğiniz an sıfırlanabilir.
 <!-- LIVE_PREVIEW_STATUS:END -->
 
